@@ -136,6 +136,8 @@ class App extends Component {
     this.bc = new brainCloud.BrainCloudWrapper('relayservertest')
     this.bc.init()
     this.bc.brainCloudClient.enableLogging(true)
+    // No-op in browsers (no UDP), so this app's lobbies always use the relay
+    this.bc.relay.enableDirectConnect(true)
   }
 
   // Create default blank state for the app
@@ -1117,45 +1119,21 @@ class App extends Component {
   }
 
   connectRelay () {
-    const ports = server.connectData.ports
-    let host = server.connectData.address
-    let port = 0
-    let ssl = false
-
-    // Match C++ priority: gamelift → i3d (both force WS) → user-selected protocol
-    // JS relay client only supports WS/WSS (no TCP/UDP in browsers)
-    if (ports.gamelift) {
-      port = ports.gamelift
-      ssl = false
-      console.log('[DEBUG] relay connect: gamelift port=' + port)
-    } else if (ports.i3d) {
-      port = ports.i3d
-      ssl = false
-      console.log('[DEBUG] relay connect: i3d port=' + port)
-    } else if (this.state.relayProtocol === 'wss' && ports.wss) {
-      // Use the secure hostname and WSS port when the server advertises them.
-      ssl = true
-      port = ports.wss
-      host = server.connectData.secureAddress || server.connectData.address
-      console.log('[DEBUG] relay connect: wss host=' + host + ' port=' + port)
-    } else {
-      ssl = false
-      port = ports.ws
-      console.log('[DEBUG] relay connect: ws port=' + port)
-    }
+    const connectData = server.connectData || {}
+    const ports = connectData.ports || {}
+    // The SDK rejects wss without a secureUrl or on GameLift/i3D; fall back to ws there
+    let useSsl = this.state.relayProtocol === 'wss' && !!connectData.secureUrl && !ports.gamelift && !ports.i3d
+    if (this.state.relayProtocol === 'wss' && !useSsl) console.warn('relay connect: no wss for this server, using ws')
 
     presentWhileStarted = false
 
     this.bc.relay.registerRelayCallback(this.onRelayMessage.bind(this))
     this.bc.relay.registerSystemCallback(this.onSystemMessage.bind(this))
-    this.bc.relay.connect(
-      {
-        ssl: ssl,
-        host: host,
-        port: port,
-        passcode: server.passcode,
-        lobbyId: server.lobbyId
-      },
+    // Picks direct, relay, GameLift or i3D from ROOM_READY
+    this.bc.relay.connectFromRoomReady(
+      this.bc.relay.ConnectionType.WEBSOCKET,
+      useSsl,
+      server,
       result => {
         let state = this.state
         state.screen = 'game'
